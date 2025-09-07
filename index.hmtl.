@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Jogo — Parque (estilo PS2)</title>
+  <style>
+    html, body { height: 100%; margin: 0; background: #7ec0ff; overflow: hidden; font-family: Inter, system-ui, sans-serif; }
+    #container { width: 100%; height: 100vh; display: block; }
+    #hud { position: fixed; left: 12px; top: 12px; color: #fff; text-shadow: 0 1px 0 rgba(0,0,0,0.8); }
+    .panel { background: rgba(0,0,0,0.5); padding: 8px 12px; border-radius: 8px; margin-bottom: 8px; }
+    #bubble { position: fixed; pointer-events: none; padding: 6px 12px; border-radius: 12px; background: rgba(0,0,0,0.85); color: #fff; font-weight: 600; transform: translate(-50%, -120%); display: none; }
+    canvas { image-rendering: pixelated; display: block; margin: auto; }
+  </style>
+</head>
+<body>
+  <div id="container"></div>
+  <div id="hud">
+    <div class="panel" id="instructions">
+      <div><strong>Controles</strong></div>
+      <div>W A S D ou Toque — Andar</div>
+      <div>E ou Toque Duplo — Interagir</div>
+    </div>
+    <div class="panel" id="objective">Objetivo: Ache os 2 gatos e pressione E perto deles. <br>Cats Found: 0/2</div>
+  </div>
+  <div id="bubble"></div>
+  <script src="https://unpkg.com/three@0.152.2/build/three.min.js"></script>
+  <script>
+    (() => {
+      // Scene Setup
+      const container = document.getElementById('container');
+      const bubble = document.getElementById('bubble');
+      const objective = document.getElementById('objective');
+      const scene = new THREE.Scene();
+      scene.fog = new THREE.FogExp2(0x7ec0ff, 0.002);
+
+      // Renderer with low-res render target for PS2 effect
+      const renderTarget = new THREE.WebGLRenderTarget(320, 240, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+      const renderer = new THREE.WebGLRenderer({ antialias: false });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      container.appendChild(renderer.domElement);
+
+      // Camera
+      const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 2000);
+      camera.position.set(0, 6, 12);
+
+      // Lighting
+      const ambient = new THREE.AmbientLight(0xfff7df, 0.5);
+      scene.add(ambient);
+      const sun = new THREE.DirectionalLight(0xfff7df, 0.8);
+      sun.position.set(10, 20, 10);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(512, 512);
+      sun.shadow.camera.left = -30; sun.shadow.camera.right = 30; sun.shadow.camera.top = 30; sun.shadow.camera.bottom = -30;
+      scene.add(sun);
+
+      // Simple Skybox
+      const skyGeo = new THREE.SphereGeometry(500, 32, 16);
+      const skyMat = new THREE.MeshBasicMaterial({ color: 0x7ec0ff, side: THREE.BackSide });
+      scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+      // Ground
+      const groundGeo = new THREE.PlaneGeometry(200, 200, 8, 8);
+      const groundMat = new THREE.MeshLambertMaterial({ color: 0x3a7f3a });
+      const ground = new THREE.Mesh(groundGeo, groundMat);
+      ground.rotation.x = -Math.PI / 2;
+      ground.receiveShadow = true;
+      scene.add(ground);
+
+      // Player
+      const player = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.BoxGeometry(1, 1.6, 0.6), new THREE.MeshStandardMaterial({ color: 0x4444cc }));
+      body.position.y = 0.8;
+      body.castShadow = true;
+      player.add(body);
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.6, 6), new THREE.MeshStandardMaterial({ color: 0xffff66 }));
+      cone.rotation.x = Math.PI;
+      cone.position.set(0, 1.2, 0.6);
+      player.add(cone);
+      player.position.set(0, 0, 0);
+      scene.add(player);
+
+      // Cat (Reusable Geometry/Material)
+      const catBodyGeo = new THREE.BoxGeometry(1.1, 0.6, 0.6);
+      const catHeadGeo = new THREE.BoxGeometry(0.6, 0.5, 0.5);
+      const catMat = new THREE.MeshStandardMaterial({ color: 0x000000 });
+      const earGeo = new THREE.ConeGeometry(0.12, 0.25, 3);
+      const tailGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.9, 6);
+
+      function makeCat(x, z, phrase) {
+        const cat = new THREE.Group();
+        const body = new THREE.Mesh(catBodyGeo, catMat);
+        body.position.y = 0.5;
+        body.castShadow = true;
+        cat.add(body);
+        const head = new THREE.Mesh(catHeadGeo, catMat);
+        head.position.set(0.6, 0.9, 0);
+        head.castShadow = true;
+        cat.add(head);
+        const ear1 = new THREE.Mesh(earGeo, catMat);
+        ear1.position.set(0.4, 1.06, -0.09);
+        ear1.rotation.z = Math.PI / 8;
+        const ear2 = ear1.clone();
+        ear2.position.z = 0.09;
+        ear2.rotation.z = -Math.PI / 8;
+        cat.add(ear1, ear2);
+        const tail = new THREE.Mesh(tailGeo, catMat);
+        tail.rotation.z = Math.PI / 4;
+        tail.position.set(-0.85, 0.6, 0);
+        cat.add(tail);
+        cat.position.set(x, 0, z);
+        cat.userData = { phrase, head }; // Store phrase and head for animation
+        scene.add(cat);
+        return cat;
+      }
+
+      const cats = [
+        makeCat(6, -4, 'miau miau'),
+        makeCat(-8, 5, 'purr purr')
+      ];
+      let catsFound = 0;
+
+      // Trees
+      const treeTrunkGeo = new THREE.CylinderGeometry(0.3, 0.3, 1.4, 6);
+      const treeLeavesGeo = new THREE.ConeGeometry(1.6, 3, 6);
+      const treeTrunkMat = new THREE.MeshLambertMaterial({ color: 0x6b3f1f });
+      const treeLeavesMat = new THREE.MeshLambertMaterial({ color: 0x2e8b2e });
+
+      function makeTree() {
+        const g = new THREE.Group();
+        const trunk = new THREE.Mesh(treeTrunkGeo, treeTrunkMat);
+        trunk.position.y = 0.7;
+        trunk.castShadow = true;
+        g.add(trunk);
+        const leaves = new THREE.Mesh(treeLeavesGeo, treeLeavesMat);
+        leaves.position.y = 2;
+        leaves.castShadow = true;
+        g.add(leaves);
+        return g;
+      }
+
+      for (let i = 0; i < 10; i++) {
+        const t = makeTree();
+        const ang = Math.random() * Math.PI * 2;
+        const r = 10 + Math.random() * 40;
+        t.position.set(Math.cos(ang) * r, 0, Math.sin(ang) * r);
+        t.rotation.y = Math.random() * Math.PI * 2;
+        scene.add(t);
+      }
+
+      // Bench
+      const benchSeatGeo = new THREE.BoxGeometry(2, 0.15, 0.6);
+      const benchLegGeo = new THREE.BoxGeometry(0.1, 0.9, 0.1);
+      const benchSeatMat = new THREE.MeshLambertMaterial({ color: 0x7a4b2a });
+      const benchLegMat = new THREE.MeshLambertMaterial({ color: 0x333 });
+
+      function makeBench() {
+        const g = new THREE.Group();
+        const seat = new THREE.Mesh(benchSeatGeo, benchSeatMat);
+        seat.position.y = 0.9;
+        seat.castShadow = true;
+        g.add(seat);
+        const leg1 = new THREE.Mesh(benchLegGeo, benchLegMat);
+        leg1.position.set(-0.9, 0.45, 0.2);
+        g.add(leg1);
+        const leg2 = leg1.clone();
+        leg2.position.set(0.9, 0.45, 0.2);
+        g.add(leg2);
+        return g;
+      }
+
+      const bench = makeBench();
+      bench.position.set(-5, 0, 2);
+      bench.rotation.y = 0.25;
+      scene.add(bench);
+
+      // Controls
+      const keys = { w: false, a: false, s: false, d: false, e: false };
+      document.addEventListener('keydown', (ev) => { const k = ev.key.toLowerCase(); if (keys[k] !== undefined) keys[k] = true; });
+      document.addEventListener('keyup', (ev) => { const k = ev.key.toLowerCase(); if (keys[k] !== undefined) keys[k] = false; });
+
+      // Touch Controls
+      let touchStartTime = 0;
+      document.addEventListener('touchstart', (ev) => {
+        ev.preventDefault();
+        const touch = ev.touches[0];
+        const halfW = window.innerWidth / 2;
+        const halfH = window.innerHeight / 2;
+        keys.w = touch.clientY < halfH;
+        keys.s = touch.clientY > halfH;
+        keys.a = touch.clientX < halfW;
+        keys.d = touch.clientX > halfW;
+        touchStartTime = performance.now();
+      });
+      document.addEventListener('touchend', (ev) => {
+        keys.w = keys.a = keys.s = keys.d = false;
+        if (performance.now() - touchStartTime < 300) keys.e = true;
+        setTimeout(() => { keys.e = false; }, 100);
+      });
+
+      // Interaction Logic
+      let lastMeow = 0;
+      function showBubble(text, target, duration = 1800) {
+        bubble.textContent = text;
+        bubble.style.display = 'block';
+        updateBubblePos(target);
+        setTimeout(() => { bubble.style.display = 'none'; }, duration);
+      }
+
+      function updateBubblePos(target) {
+        const vec = target.position.clone();
+        vec.y += 1.6;
+        vec.project(camera);
+        const x = (vec.x * 0.5 + 0.5) * window.innerWidth;
+        const y = (-vec.y * 0.5 + 0.5) * window.innerHeight;
+        bubble.style.left = x + 'px';
+        bubble.style.top = y + 'px';
+      }
+
+      // Animation Loop
+      const clock = new THREE.Clock();
+      function animate() {
+        requestAnimationFrame(animate);
+        const dt = Math.min(0.05, clock.getDelta());
+
+        // Player Movement
+        const moveSpeed = 5;
+        let moveX = 0, moveZ = 0;
+        if (keys.w) moveZ -= 1;
+        if (keys.s) moveZ += 1;
+        if (keys.a) moveX -= 1;
+        if (keys.d) moveX += 1;
+        const yaw = Math.atan2(camera.position.x - player.position.x, camera.position.z - player.position.z);
+        const cos = Math.cos(yaw), sin = Math.sin(yaw);
+        const worldDX = (moveX * cos - moveZ * sin);
+        const worldDZ = (moveX * sin + moveZ * cos);
+        const len = Math.hypot(worldDX, worldDZ);
+        if (len > 0.001) {
+          player.position.x += (worldDX / len) * moveSpeed * dt;
+          player.position.z += (worldDZ / len) * moveSpeed * dt;
+          player.lookAt(player.position.x - worldDX, player.position.y, player.position.z - worldDZ);
+        }
+        player.position.y = 0;
+
+        // Camera Follow
+        const desiredCamPos = new THREE.Vector3(player.position.x, player.position.y + 5.2, player.position.z + 10);
+        camera.position.lerp(desiredCamPos, 0.08);
+        camera.lookAt(new THREE.Vector3(player.position.x, player.position.y + 1.5, player.position.z));
+
+        // Cat Interaction
+        if (keys.e) {
+          cats.forEach(cat => {
+            const dist = player.position.distanceTo(cat.position);
+            if (dist < 3.0 && performance.now() - lastMeow > 900) {
+              lastMeow = performance.now();
+              showBubble(cat.userData.phrase, cat);
+              cat.userData.head.position.y = 1.0;
+              setTimeout(() => { cat.userData.head.position.y = 0.9; }, 200);
+              if (!cat.userData.found) {
+                cat.userData.found = true;
+                catsFound++;
+                objective.innerHTML = `Objetivo: Ache os 2 gatos e pressione E perto deles. <br>Cats Found: ${catsFound}/2`;
+                if (catsFound === 2) {
+                  setTimeout(() => {
+                    objective.innerHTML = 'Parabéns! Todos os gatos encontrados!';
+                  }, 2000);
+                }
+              }
+            }
+          });
+        }
+
+        // Render
+        renderer.setRenderTarget(renderTarget);
+        renderer.render(scene, camera);
+        renderer.setRenderTarget(null);
+        renderer.render(scene, camera);
+      }
+
+      // Resize Handling
+      function applyPS2Effect() {
+        const scale = 0.7;
+        renderer.domElement.style.width = Math.round(window.innerWidth * scale) + 'px';
+        renderer.domElement.style.height = Math.round(window.innerHeight * scale) + 'px';
+        renderer.domElement.style.imageRendering = 'pixelated';
+      }
+
+      window.addEventListener('resize', () => {
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        applyPS2Effect();
+      });
+
+      applyPS2Effect();
+      animate();
+    })();
+  </script>
+</body>
+</html>
